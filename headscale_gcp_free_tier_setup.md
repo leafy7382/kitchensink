@@ -39,7 +39,7 @@ Go to **Compute Engine → VM instances → Create Instance** and configure:
 - **Machine configuration:** Series `E2`, Machine type `e2-micro`
 - **Provisioning model:** `Standard` (do **not** use Spot/Preemptible)
 - **Boot disk:** Click **Change** →
-  - **OS:** Debian 12 (or Ubuntu 24.04 LTS Minimal)
+  - **OS:** Debian 13 (or Ubuntu 24.04 LTS Minimal)
   - **Boot disk type:** **Standard persistent disk** *(critical: the Console defaults to Balanced persistent disk, which is billed)*
   - **Size:** `10` GB (anything ≤ 30 GB is free)
 - **Firewall:** Check **Allow HTTP traffic** (port 80) and **Allow HTTPS traffic** (port 443)
@@ -52,7 +52,7 @@ Go to **Compute Engine → VM instances → Create Instance** and configure:
 gcloud compute instances create headscale \
   --zone=us-west1-b \
   --machine-type=e2-micro \
-  --image-family=debian-12 \
+  --image-family=debian-13 \
   --image-project=debian-cloud \
   --boot-disk-type=pd-standard \
   --boot-disk-size=10GB \
