@@ -5,13 +5,14 @@
 Run **official Roon Bridge (Linux ARMv8 / `.NET 10`)** directly on a **Raspberry Pi 4 Model B** or **Raspberry Pi 5** as a **single-purpose, RAM-resident firmware appliance** dedicated exclusively to **wired Gigabit Ethernet (`eth0`)** and your **Schiit Yggdrasil (Unison 384)** USB DAC—eliminating the entire general-purpose operating system:
 
 - **Eliminated:** Raspberry Pi OS / Debian userland, `systemd`, `udev`/`systemd-udevd`, `dbus`, `bash`/`/bin/sh`, `coreutils`, SSH, cron, journald/syslog, package managers, Wi-Fi/Bluetooth stacks, GPU/HDMI/framebuffer drivers, HID/input subsystems, loadable kernel modules (`CONFIG_MODULES=n`), and any ext4/writable root filesystem.
-- **Retained (and treated strictly as hardware/ABI firmware):** A hyper-stripped, monolithic **Linux 6.12 LTS (`PREEMPT_RT`)** kernel (`bcm2711` for RPi4 or `bcm2712` with 4 KiB pages for RPi5) acting solely as the hardware driver & ABI layer required by Roon's closed-source multi-process `.NET 10` ELF binaries (`RoonBridge`, `RoonBridgeHelper`, `RAATServer`, `processreaper`), paired with a **single shared zstd-compressed `initramfs8`** and a **unified ~150 KB static Rust PID 1 (`/init`)**.
-- **Shared Across Both Boards (~80% Identical):** Same `initramfs8`, same `RoonBridge_linuxarmv8.tar.bz2`, same Debian Trixie `arm64` `glibc`/ALSA/OpenSSL closure, same `--disable-udev` netlink `libusb-1.0.so.0`, same static Rust `/init`, and same Schiit Yggdrasil Unison 384 configuration. Only the **kernel Kconfig fragment**, **DTB / boot files**, and **IRQ names** differ between RPi4 and RPi5.
+- **Retained (and treated strictly as hardware/ABI firmware):** A hyper-stripped, monolithic **Linux 6.12 LTS (`PREEMPT_RT`)** kernel (`bcm2711` for RPi4 or `bcm2712` with 4 KiB pages for RPi5) acting solely as the hardware driver & ABI layer required by Roon's closed-source multi-process `.NET 10` ELF binaries (`RoonBridge`, `RoonBridgeHelper`, `RAATServer`, `processreaper`), paired with a **100% open-source, redistributable `base-initramfs8`** and a **unified static Rust PID 1 (`/init`)**.
+- **Clean Licensing Split (Zero Roon Redistribution):** This project never bundles, mirrors, or redistributes Roon Labs binaries. Releases ship only open-source firmware (`kernel8.img` + `base-initramfs8` + OSS license/source manifest); users supply their own official `RoonBridge_linuxarmv8.tar.bz2` downloaded directly from Roon Labs via **FAT32 drag-and-drop**, **1-second local `roon-pack` initramfs overlay concatenation**, or **opt-in `roon.url=` network fetch**.
+- **Shared Across Both Boards (~80% Identical):** Same `base-initramfs8`, same user-supplied `RoonBridge_linuxarmv8.tar.bz2`, same Debian Trixie `arm64` `glibc`/ALSA/OpenSSL closure, same `--disable-udev` netlink `libusb-1.0.so.0`, same static Rust `/init`, and same Schiit Yggdrasil Unison 384 configuration. Only the **kernel Kconfig fragment**, **DTB / boot files**, and **IRQ names** differ between RPi4 and RPi5.
 - **Operational Properties:**
   - **100% RAM execution after boot:** Zero SD card reads/writes during playback (or **zero SD card installed at all** via RPi4/RPi5 SPI EEPROM network boot).
   - **Pull-the-plug safe:** Hard power cuts cannot corrupt anything.
   - **Deterministic latency:** Core-isolated `PREEMPT_RT` kernel with PCIe ASPM performance mode and dedicated CPU cores for Ethernet IRQs, USB DAC xHCI IRQs, and `RAATServer`.
-  - **Fast cold boot:** ~3–5 s on RPi4, ~2–3 s on RPi5.
+  - **Fast cold boot:** ~3–5 s on RPi4 / ~2–3 s on RPi5 with concatenated zstd overlay (~7–10 s / ~4–5 s with drag-and-drop `.tar.bz2` extraction).
 
 ---
 
@@ -20,18 +21,18 @@ Run **official Roon Bridge (Linux ARMv8 / `.NET 10`)** directly on a **Raspberry
 ```mermaid
 flowchart TD
     EEPROM["SPI Boot EEPROM (SD FAT32 or Diskless HTTP/TFTP boot.img)"] --> BOOT["RPi4: start4cd.elf + bcm2711 DTB | RPi5: EEPROM VPU + bcm2712 DTB"]
-    BOOT -->|"Loads kernel8.img + initramfs8 into RAM"| MEM["Pure RAM Execution (Zero Disk I/O After Boot)"]
+    BOOT -->|"Loads kernel8.img + base-initramfs8 (+ optional roon-overlay)"| MEM["Pure RAM Execution (Zero Disk I/O After Boot)"]
 
     subgraph MEM ["Shared Appliance Runtime (4 KiB ARM64)"]
-        K["Monolithic Linux 6.12 PREEMPT_RT Kernel (~4.5 MB Image.gz, CONFIG_MODULES=n)"]
-        INIT["/init — Unified Static Rust musl PID 1 (~150 KB)"]
+        K["Monolithic Linux 6.12 PREEMPT_RT Kernel (~3–4.5 MB Image.gz, CONFIG_MODULES=n)"]
+        INIT["/init — Unified Static Rust musl PID 1"]
         TMPFS["/var/roon (64 MB Capped tmpfs + Log Watchdog)"]
-        RB["RoonBridge (.NET 10) -> RoonBridgeHelper + RAATServer + processreaper"]
+        RB["User-Supplied RoonBridge (.NET 10) -> RoonBridgeHelper + RAATServer + processreaper"]
 
         K -->|"exec /init"| INIT
         INIT -->|"Mounts /proc /sys /dev /var/roon + Seeds UUID"| TMPFS
         INIT -->|"RTNetlink + DHCPv4 + 224.0.0.0/4 Multicast Route"| NIC["eth0 GbE (Core 0 IRQ) — RPi4: BCMGENET | RPi5: RP1 MACB"]
-        INIT -->|"RLIMIT_NOFILE=8192 + Core 2-3 Affinity + Direct execve"| RB
+        INIT -->|"Resolves Payload (Overlay / RO FAT32 / Opt-In URL) + Core 2-3 execve"| RB
         RB <-->|"State & Capped Logs"| TMPFS
     end
 
@@ -53,7 +54,7 @@ flowchart TD
 | **EEE (802.3az) Handling** | `dtparam=eee=off` in `config.txt` (prevents `BCM54213PE` LPI link flaps) | Disable EEE on your LAN switch port (`dtparam=eee=off` is only wired in RPi4's DTB, not `bcm2712-rpi.dtsi`) |
 | **Bring-Up Serial UART** | GPIO 14/15 (`console=serial0,115200`, requires `enable_uart=1`) | Dedicated 3-pin JST-SH Debug UART header (**`console=ttyAMA10,115200`**) |
 | **Thermals & Power** | Cool with passive heatsink (~2.5–3 W idle) | Slightly warmer (~3–4 W idle): use a passive aluminum case (zero fan drivers needed), or keep `PWM_RP1` + `SENSORS_PWM_FAN` if using the RPi5 Active Cooler |
-| **Cold Boot to Roon Ready** | ~3–5 seconds | ~2–3 seconds |
+| **Cold Boot to Roon Ready** | ~3–5 seconds (overlay) / ~7–10 s (FAT32 `.tar.bz2`) | ~2–3 seconds (overlay) / ~4–5 s (FAT32 `.tar.bz2`) |
 
 ### 2.2 Target DAC Profile: Schiit Yggdrasil (Unison 384)
 
@@ -107,10 +108,10 @@ As of **RoonBridge 2.71 (August/September 2026)**, `RoonBridge_linuxarmv8.tar.bz
 
 > [!TIP]
 > **Why `kernel8.img` + separate `initramfs8` (on BOTH RPi4 and RPi5)?**
-> On RPi4, VideoCore places the Device Tree Blob near `0x02600000` (~38 MiB), so embedding a 50+ MiB initramfs inside `kernel8.img` risks colliding with `device_tree_address`. Keeping `kernel8.img` (~4.5 MB `Image.gz`) and `initramfs8` (~35–65 MB zstd CPIO) separate via `auto_initramfs=1` avoids DTB collisions, allows rebuilding userspace in <2 seconds without relinking the kernel, and lets **RPi5 boot the exact same `kernel8.img` / `initramfs8` naming** (RPi5's EEPROM automatically falls back to `kernel8.img` + `initramfs8` whenever `kernel_2712.img` is absent). For single-file atomic deployment or diskless HTTP boot, wrap the boot directory into one raw FAT32 **`boot.img`** via `boot_ramdisk=1` (up to 180 MiB on both RPi4 and RPi5).
+> On RPi4, VideoCore places the Device Tree Blob near `0x02600000` (~38 MiB), so embedding a 50+ MiB initramfs inside `kernel8.img` risks colliding with `device_tree_address`. Keeping `kernel8.img` (~3–4.5 MB `Image.gz`) and `initramfs8` (either open-source `base-initramfs8` ~10–15 MB or user-concatenated `base-initramfs8 + roon-overlay.cpio.zst` ~35–65 MB) separate via `auto_initramfs=1` avoids DTB collisions, allows swapping RoonBridge in <1 second without relinking the kernel, and lets **RPi5 boot the exact same `kernel8.img` / `initramfs8` naming** (RPi5's EEPROM automatically falls back to `kernel8.img` + `initramfs8` whenever `kernel_2712.img` is absent). For single-file atomic deployment or diskless HTTP boot, wrap the boot directory into one raw FAT32 **`boot.img`** via `boot_ramdisk=1` (up to 180 MiB on both RPi4 and RPi5).
 
 #### Option 1 — Raspberry Pi 4 Boot Files & Config
-- **Boot files on FAT32 (7 files):** `start4cd.elf`, `fixup4cd.dat`, `bcm2711-rpi-4-b.dtb`, `config.txt`, `cmdline.txt`, `kernel8.img`, `initramfs8`.
+- **Boot files on FAT32 (7 open-source files, + optional user-dropped `RoonBridge_linuxarmv8.tar.bz2` in Mode A):** `start4cd.elf`, `fixup4cd.dat`, `bcm2711-rpi-4-b.dtb`, `config.txt`, `cmdline.txt`, `kernel8.img`, `initramfs8`.
 - **Important RPi4 firmware rule:** Do **not** set `start_file=start4cd.elf` / `fixup_file=fixup4cd.dat` explicitly—the RPi4 bootloader rejects explicit cut-down firmware selection. Specifying **`gpu_mem=16`** alone automatically loads `start4cd.elf` + `fixup4cd.dat`.
 
 ```ini
@@ -154,7 +155,7 @@ quiet loglevel=3 isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3 irqaffinity=0 usbcore.
 *(RPi4 bring-up override: replace `quiet loglevel=3` with `console=serial0,115200 earlycon=uart8250,mmio32,0xfe215040 loglevel=7`.)*
 
 #### Option 2 — Raspberry Pi 5 Boot Files & Config
-- **Boot files on FAT32 (5 files — no `start*.elf` or `fixup*.dat`):** `bcm2712-rpi-5-b.dtb`, `config.txt`, `cmdline.txt`, `kernel8.img` (4 KiB-page `bcm2712` build), `initramfs8`.
+- **Boot files on FAT32 (5 open-source files, + optional user-dropped `RoonBridge_linuxarmv8.tar.bz2` in Mode A — no `start*.elf` or `fixup*.dat`):** `bcm2712-rpi-5-b.dtb`, `config.txt`, `cmdline.txt`, `kernel8.img` (4 KiB-page `bcm2712` build), `initramfs8`.
 
 ```ini
 # boot/rpi5/config.txt
@@ -201,6 +202,7 @@ quiet loglevel=3 isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3 irqaffinity=0 usbcore.
   - **`usbcore.autosuspend=-1`** prevents USB suspend during silence so Yggdrasil's muting relays never click spuriously.
   - **`pcie_aspm=off`** prevents PCIe link power-state transitions on the VL805 (RPi4) or RP1 (RPi5) links.
   - *Optional static IP override:* append `roon.ip=192.168.1.50/24 roon.gw=192.168.1.1 roon.host=roon-pi` (parsed directly by `/init`).
+  - *Optional network payload provisioning (Mode C):* append `roon.url=http://192.168.1.10:8080/RoonBridge_linuxarmv8.tar.bz2 roon.sha256=<64-hex-sha256>` (or opt-in direct upstream HTTPS URL; see Section 4.5).
 
 ---
 
@@ -309,9 +311,9 @@ CONFIG_ETHERNET=y
 CONFIG_PHYLIB=y
 CONFIG_BROADCOM_PHY=y
 
-# --- Optional: SD FAT32 (ONLY if reading roon-state.tar from boot partition) ---
-# For 100% diskless / deterministic-UUID builds, set these to =n
-# (along with CONFIG_COMMON_CLK_RP1_SDIO=n and CONFIG_BLOCK=n):
+# --- Optional: SD FAT32 (required for Mode A FAT32 RoonBridge drop-in or roon-state.tar) ---
+# For 100% diskless Mode B (overlay) / Mode C (roon.url=) + deterministic-UUID builds,
+# set these to =n (along with CONFIG_COMMON_CLK_RP1_SDIO=n and CONFIG_BLOCK=n):
 CONFIG_MMC=y
 CONFIG_MMC_BLOCK=y
 CONFIG_MMC_SDHCI=y
@@ -555,7 +557,7 @@ CONFIG_SENSORS_PWM_FAN=y
 
 ### 4.3 Layer 3: Unified Static Rust PID 1 (`/init`)
 
-Compiled once statically for `aarch64-unknown-linux-musl` (~150 KB stripped binary), the **exact same `/init` binary** runs on both RPi4 and RPi5, replacing `systemd`, `udev`, `dhcpcd`, `bash`, and Roon's `start.sh`.
+Compiled once statically for `aarch64-unknown-linux-musl` (~250 KB stripped with embedded `bzip2`/`zstd`/`tar` + LAN HTTP support, or ~850 KB if compiled with `rustls` + `webpki-roots` for opt-in upstream HTTPS), the **exact same `/init` binary** runs on both RPi4 and RPi5, replacing `systemd`, `udev`, `dhcpcd`, `bash`, and Roon's `start.sh`.
 
 ```mermaid
 stateDiagram-v2
@@ -565,7 +567,9 @@ stateDiagram-v2
     NetBringUp --> WaitLink: lo UP + eth0 UP via RTNetlink
     WaitLink --> AcquireIP: Carrier detected (poll/netlink)
     AcquireIP --> MulticastRoute: Static IP (cmdline) OR Embedded DHCPv4
-    MulticastRoute --> SeedState: Add 224.0.0.0/4 dev eth0 + sethostname
+    MulticastRoute --> ResolvePayload: Add 224.0.0.0/4 dev eth0 + sethostname
+    ResolvePayload --> SeedState: Overlay /opt/RoonBridge -> RO FAT32 tar -> Opt-in roon.url
+    ResolvePayload --> IdleWait: No payload found (log UART message, no crash loop)
     SeedState --> SpawnBridge: Seed deterministic UUIDs / load roon-state.tar
     SpawnBridge --> SuperviseLoop: exec /opt/RoonBridge/Bridge/RoonBridge (Cores 2-3)
     SuperviseLoop --> SuperviseLoop: Reap zombies (waitpid), renew DHCP T1/T2, cap logs, handle link bounce
@@ -593,10 +597,17 @@ stateDiagram-v2
      - **Ethernet IRQs -> Core 0:** Match `eth0`, `bcmgenet` (RPi4), or `1f00100000.ethernet` / `macb` (RPi5); write `"0"` to `/proc/irq/<n>/smp_affinity_list`.
      - **USB xHCI IRQs -> Core 1:** Match `xhci_hcd` (RPi4) or `xhci-hcd:usb` (RPi5); write `"1"` to `/proc/irq/<n>/smp_affinity_list`.
    - Under `PREEMPT_RT`, locate the matching kernel `irq/<N>-xhci*` thread(s) in `/proc/*/comm` and boost them to `SCHED_FIFO` priority `85` via `sched_setscheduler`.
-4. **`state.rs` — Zero-Corruption Persistent Endpoint Identity**
+4. **`payload.rs` — User-Supplied `RoonBridge` Payload Loader (3 Modes, Zero Redistribution)**
+   - Resolves `/opt/RoonBridge/Bridge/RoonBridge` in deterministic priority order:
+     1. **Pre-unpacked overlay (Mode B):** If `/opt/RoonBridge/Bridge/RoonBridge` already exists in initramfs rootfs, return immediately (zero extraction time).
+     2. **Read-only FAT32 drop-in (Mode A):** Mount `/dev/mmcblk0p1` read-only at `/mnt/boot`, check for `roonbridge.tar.zst` (fast path) then `RoonBridge_linuxarmv8.tar.bz2`, stream-extract directly into an executable `tmpfs` (`size=160M,mode=0755`, **no `noexec`**) mounted at `/opt/RoonBridge` using embedded static Rust `bzip2`/`zstd` + `tar`, and immediately `umount /mnt/boot`.
+     3. **Opt-in network fetch (Mode C):** If `/proc/cmdline` specifies `roon.url=http://...` (or opt-in `https://...`), fetch into RAM after `eth0` DHCP completes, verify `roon.sha256=<hex>` if provided (aborting on mismatch), and stream-extract into `/opt/RoonBridge` `tmpfs`. For `https://` when system clock is pre-2025 (RPi4 or RPi5 with `dtparam=rtc=off`), run a tiny (~50 LOC) UDP SNTP query before TLS validation.
+     4. **Missing payload:** Log clear provisioning instructions to UART and idle cleanly rather than reboot-looping.
+   - **Extraction hygiene:** Strip the leading `RoonBridge/` tar prefix, preserve `0755` executable mode bits and symlinks, and reject unsafe archive entries (`..`, absolute paths, device nodes).
+5. **`state.rs` — Zero-Corruption Persistent Endpoint Identity**
    - *Mode 1 — Pure Stateless / Zero-Write (Recommended):* Read the Pi's factory-burned 64-bit hardware serial from `/proc/device-tree/serial-number`, derive two deterministic UUIDv5 strings (`rb_uuid`, `raat_uuid`), and write them to `/var/roon/RoonBridge/Settings/unique_id` and `/var/roon/RAATServer/Settings/unique_id`. Optionally copy a pre-captured `device_*.json` baked into `/etc/roon-defaults/` into `/var/roon/RAATServer/Settings/`. **Zero SD writes ever.**
    - *Mode 2 — Boot-Partition State Snapshot (Optional):* Mount `/dev/mmcblk0p1` read-only at `/mnt/boot`, extract `/mnt/boot/roon-state.tar` into `/var/roon` if present, and immediately `umount /mnt/boot` before starting audio.
-5. **`supervisor.rs` — Direct `RoonBridge` Lifecycle**
+6. **`supervisor.rs` — Direct `RoonBridge` Lifecycle**
    - Call `setrlimit(RLIMIT_NOFILE, 8192)`.
    - Set environment variables:
      - `ROON_DATAROOT=/var/roon`
@@ -612,52 +623,49 @@ stateDiagram-v2
 
 ---
 
-### 4.4 Layer 4: Surgical Minimal `initramfs8` (Shared by RPi4 & RPi5)
+### 4.4 Layer 4: Surgical Minimal `base-initramfs8` (100% Open Source, Shared by RPi4 & RPi5)
 
-Everything in userspace lives inside one shared `initramfs8` (zstd-compressed CPIO). No shell, no package database, no `libudev`, no unused libraries.
+Everything we distribute in userspace lives inside one **100% open-source `base-initramfs8`** (~10–15 MB zstd-compressed single-frame CPIO). No shell, no package database, no `libudev`, no unused libraries, and **zero Roon Labs binaries**. Because RoonBridge bundles its own `.NET 10` runtime and native libraries inside `/opt/RoonBridge/Bridge/` and only links system libs already indexed in `/etc/ld.so.cache`, `base-initramfs8` stays completely decoupled from RoonBridge versions.
 
 ```text
 /
-├── init                              # Unified static Rust musl PID 1 (~150 KB)
+├── init                              # Unified static Rust musl PID 1 (includes payload.rs)
 ├── dev/                              # Populated automatically by devtmpfs
 ├── proc/
 ├── sys/
 ├── tmp/
 ├── run/
+├── mnt/boot/                         # Transient read-only FAT32 mountpoint (Mode A / state snapshot)
 ├── var/roon/                         # Mountpoint for 64 MB capped tmpfs
+├── opt/RoonBridge/                   # Empty in base-initramfs8; populated at boot or via Mode B overlay
 ├── etc/
 │   ├── passwd                        # Single line: root:x:0:0:root:/var/roon:/sbin/nologin
-│   ├── group                         # Single line: root:x:
+│   ├── group                         # Single line: root:x:0:
 │   ├── hosts                         # 127.0.0.1 localhost roon-pi
 │   ├── nsswitch.conf                 # hosts: files dns
 │   ├── ld.so.cache                   # Pre-generated via aarch64 ldconfig -r
 │   ├── alsa/
 │   │   └── alsa.conf                 # Stripped direct hw: ALSA config (~4 KB)
 │   └── roon-defaults/                # Optional baked device_*.json
-├── lib/aarch64-linux-gnu/            # Exact glibc >= 2.34 closure (Debian Trixie arm64)
-│   ├── ld-linux-aarch64.so.1         # (+ symlink at /lib/ld-linux-aarch64.so.1)
-│   ├── libc.so.6
-│   ├── libm.so.6
-│   ├── libdl.so.2
-│   ├── libpthread.so.0
-│   ├── librt.so.1
-│   ├── libresolv.so.2
-│   ├── libstdc++.so.6
-│   ├── libgcc_s.so.1
-│   ├── libz.so.1
-│   ├── libssl.so.3
-│   ├── libcrypto.so.3
-│   ├── libasound.so.2                # Tier 1: cross-compiled hw-only alsa-lib (~200 KB, zero DSP/mixing)
-│   ├── libusb-1.0.so.0               # Cross-compiled with --disable-udev (netlink hotplug!)
-│   └── [libicu*.so.*]                # Omitted if DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 passes
-└── opt/RoonBridge/
-    └── Bridge/                       # Official RoonBridge_linuxarmv8.tar.bz2 Bridge payload
-        ├── RoonBridge
-        ├── RoonBridgeHelper
-        ├── RAATServer
-        ├── processreaper
-        └── (*.dll, libcoreclr.so, native Roon/RAAT libs)
+└── lib/aarch64-linux-gnu/            # Exact glibc >= 2.34 closure (Debian Trixie arm64)
+    ├── ld-linux-aarch64.so.1         # (+ symlink at /lib/ld-linux-aarch64.so.1)
+    ├── libc.so.6
+    ├── libm.so.6
+    ├── libdl.so.2
+    ├── libpthread.so.0
+    ├── librt.so.1
+    ├── libresolv.so.2
+    ├── libstdc++.so.6
+    ├── libgcc_s.so.1
+    ├── libz.so.1
+    ├── libssl.so.3
+    ├── libcrypto.so.3
+    ├── libasound.so.2                # Tier 1: cross-compiled hw-only alsa-lib (~200 KB, zero DSP/mixing)
+    ├── libusb-1.0.so.0               # Cross-compiled with --disable-udev (netlink hotplug!)
+    └── [libicu*.so.*]                # Omitted if DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 passes
 ```
+
+*(Ship a `LICENSES/` + pinned upstream source-URL manifest alongside every open-source release to satisfy GPLv2/LGPLv2.1 obligations cleanly for `linux`, `glibc`, `alsa-lib`, `libusb`, and `openssl`.)*
 
 #### Critical Detail: Custom Netlink `libusb-1.0.so.0`
 Debian's stock `libusb-1.0-0` package links against `libudev.so.1` and relies on `systemd-udevd` to deliver USB hot-plug notifications. Because we have **no `udevd`**, cross-compile `libusb` 1.0.27+ cleanly inside our build container:
@@ -707,17 +715,38 @@ Once Phase 1 captures the exact list of `snd_*` symbols imported by `RAATServer`
 
 ---
 
-### 4.5 Deployment Modes: Single FAT32 SD Card vs. Diskless Network Boot
+### 4.5 Redistribution-Safe User Provisioning (`RoonBridge_linuxarmv8.tar.bz2`)
+
+Because Roon Labs' `RoonBridge_linuxarmv8.tar.bz2` is proprietary software that cannot be redistributed in pre-built images or releases, users download it directly from Roon Labs (`https://download.roonlabs.net/builds/RoonBridge_linuxarmv8.tar.bz2`) and supply it using whichever of three modes fits their setup:
+
+| Dimension | Mode A: FAT32 Drop-In | Mode B: `base` + `roon-overlay` Concat (`roon-pack`) | Mode C: Opt-In `roon.url=` Net Fetch |
+| :--- | :--- | :--- | :--- |
+| **User friction** | Drag-and-drop official `.tar.bz2` onto SD card | Run 1-command `roon-pack` on PC (no Docker/root) | Add `roon.url=` (+ `roon.sha256=`) to `cmdline.txt` |
+| **Cold boot time (RPi4 / RPi5)** | ~7–10 s / ~4–5 s (~4–6 s / ~2–3 s bzip2 extract) | **~3–5 s / ~2–3 s** (kernel unpacks zstd directly) | +network fetch + 2–6 s |
+| **100% Offline boot** | Yes | Yes | LAN HTTP mirror only (not upstream HTTPS) |
+| **Diskless (`CONFIG_MMC=n`)** | No (mounts FAT32 read-only once at boot) | **Yes** (`boot.img` HTTP/TFTP) | **Yes** |
+| **RoonBridge upgrade** | Replace 1 file on FAT32 | Re-run `roon-pack` (~1 s) | Replace file on LAN server / update SHA-256 |
+
+- **Mode A (FAT32 Drag-and-Drop — Best Zero-CLI UX):** Flash the open-source Base SD image (`initramfs8` = `base-initramfs8`), drop unmodified `RoonBridge_linuxarmv8.tar.bz2` (or optional repacked `roonbridge.tar.zst` for <0.4 s extraction) onto the FAT32 partition alongside `config.txt`. `/init` mounts FAT32 **read-only**, extracts straight into RAM `tmpfs` `/opt/RoonBridge`, and immediately `umount`s FAT32—zero SD writes ever.
+- **Mode B (Concatenated Single-Frame Zstd Initramfs Overlay — Fastest & Truly Diskless):** Verified directly in `raspberrypi/linux@rpi-6.12.y` (`init/initramfs.c` `unpack_to_rootfs()` + `lib/decompress_unzstd.c`): the Linux kernel natively unpacks consecutive zstd-compressed CPIO archives sequentially into the same rootfs, provided each layer ends with a valid CPIO `TRAILER!!!` and is compressed as a **single zstd frame** (`zstd --single-thread` / `-T1`, avoiding multi-frame chunks that fail with `state != Reset`). Ship a tiny cross-platform static Rust CLI (`roon-pack` for macOS/Windows/Linux) that converts the user's downloaded `RoonBridge_linuxarmv8.tar.bz2` into `roon-overlay.cpio.zst` (rooted at `/opt/RoonBridge`) and appends it onto `base-initramfs8`:
+  ```bash
+  cat base-initramfs8 roon-overlay.cpio.zst > initramfs8
+  ```
+- **Mode C (Opt-In Network Fetch):** Append `roon.url=http://<lan-host>/RoonBridge_linuxarmv8.tar.bz2 roon.sha256=<hex>` to `cmdline.txt` (or explicitly opt into Roon Labs' upstream HTTPS URL). Never fetch proprietary binaries automatically without explicit user configuration; always recommend `roon.sha256=` pinning so an unexpected upstream `.NET`/`glibc` bump cannot silently break an otherwise stable appliance. Note that direct `https://` adds ~600 KB (`rustls` + `webpki-roots`) to `/init` and requires a tiny UDP SNTP time sync before TLS validation on boards without an active RTC.
+
+---
+
+### 4.6 Deployment Modes: Single FAT32 SD Card vs. Diskless Network Boot
 
 Both deployment modes work identically on **RPi4** and **RPi5**:
 
 #### Mode 1: Single-Partition FAT32 microSD (Simplest)
-- Partition 1: 128 MB FAT32 containing only the board's boot files (7 files on RPi4; 5 files on RPi5).
-- **No partition 2.** Once the bootloader finishes loading `kernel8.img` + `initramfs8` into RAM (~1.5 s), the SD card is never touched again.
-- Updates: swap `kernel8.img` / `initramfs8` (or a single `boot.img`) on the FAT32 card.
+- Partition 1: 128 MB FAT32 containing the board's open-source boot files (7 files on RPi4; 5 files on RPi5), where `initramfs8` is either `base-initramfs8` + user-dropped `RoonBridge_linuxarmv8.tar.bz2` (**Mode A**) or user-concatenated `base-initramfs8 + roon-overlay.cpio.zst` (**Mode B**).
+- **No partition 2.** Once the bootloader (and Mode A's one-time read-only extract, if used) finishes loading into RAM, the SD card is never touched again.
+- Updates: swap `RoonBridge_linuxarmv8.tar.bz2` (Mode A) or `initramfs8` (Mode B) on the FAT32 card.
 
 #### Mode 2: Truly Diskless Boot (No SD Card Installed)
-Pack the target board's boot files into a single raw FAT32 **`boot.img`** (~45–75 MB, well under the 180 MB `boot_ramdisk` limit on both RPi4 and RPi5) and configure the SPI EEPROM once via `rpi-eeprom-config`:
+Pack the target board's boot files (using Mode B concatenated `initramfs8`, or `base-initramfs8` + Mode C `roon.url=`) into a single raw FAT32 **`boot.img`** (~45–75 MB with overlay, or ~20 MB base-only—well under the 180 MB `boot_ramdisk` limit on both RPi4 and RPi5) and configure the SPI EEPROM once via `rpi-eeprom-config`:
 
 - **Option 2a — HTTP Boot (Single-File `boot.img`, Fastest & Cleanest):**
   Host `boot.img` (and `boot.sig` if required by your EEPROM config, or `SIGNED_BOOT=0`) on a lightweight HTTP server running on your Roon Core machine:
@@ -739,11 +768,11 @@ Pack the target board's boot files into a single raw FAT32 **`boot.img`** (~45�
 
 ## 5. Repository Layout & Reproducible Build Pipeline
 
-A single repository produces images for either board via `just all rpi4` or `just all rpi5` inside one Linux x86_64 Docker/Podman container (`debian:trixie` host with `gcc-aarch64-linux-gnu` + Rust `aarch64-unknown-linux-musl`):
+A single repository produces **100% open-source base firmware** for either board via `just base rpi4` or `just base rpi5` inside one Linux x86_64 Docker/Podman container (`debian:trixie` host with `gcc-aarch64-linux-gnu` + Rust `aarch64-unknown-linux-musl`), plus a standalone cross-platform `roon-pack` CLI so end users assemble their own overlay locally with zero Docker or root privileges:
 
 ```text
 roon-pi-appliance/
-├── Justfile                           # `just all rpi4|rpi5`, `just qemu`, `just sdcard rpi4|rpi5`, `just bootimg rpi4|rpi5`
+├── Justfile                           # `just base rpi4|rpi5`, `just roon-pack`, `just qemu`, `just sdcard-base rpi4|rpi5`, `just bootimg rpi4|rpi5 <tar.bz2>`
 ├── Dockerfile.builder                 # Reproducible x86_64 -> arm64 cross-compilation environment
 ├── kernel/
 │   ├── common_roon_usbdac.fragment    # Shared stripped 6.12 PREEMPT_RT + 4 KiB pages + UAC2 base
@@ -751,21 +780,23 @@ roon-pi-appliance/
 │   ├── bcm2712_rpi5.fragment          # RPi5: RP1 MFD + DWC3 xHCI + MACB + optional PWM fan
 │   └── build.sh                       # Accepts BOARD=rpi4|rpi5, emits Image.gz + board .dtb
 ├── init/                              # Unified static Rust PID 1 (aarch64-unknown-linux-musl)
-│   ├── Cargo.toml                     # Minimal crates: libc (or rustix/nix), no async runtime bloat
+│   ├── Cargo.toml                     # Minimal crates: libc/rustix, bzip2/zstd/tar, optional rustls; no async runtime bloat
 │   └── src/
 │       ├── main.rs
-│       ├── fs.rs                      # Virtual mounts + 64 MB tmpfs + log-cap watchdog
-│       ├── net.rs                     # RTNetlink + DHCPv4 state machine + 224.0.0.0/4 multicast route
+│       ├── fs.rs                      # Virtual mounts + 64 MB /var/roon tmpfs + log-cap watchdog
+│       ├── net.rs                     # RTNetlink + DHCPv4 state machine + 224.0.0.0/4 multicast route + optional SNTP
 │       ├── irq.rs                     # Auto-detects RPi4 (bcmgenet/xhci_hcd) & RPi5 (macb/xhci-hcd:usb*) IRQs
+│       ├── payload.rs                 # 3-mode RoonBridge resolver: overlay -> RO FAT32 tar -> opt-in roon.url (+ sha256)
 │       ├── state.rs                   # Deterministic serial->UUIDv5 + optional FAT32 state loader
 │       └── supervisor.rs              # RLIMIT_NOFILE, env setup, Core 2-3 affinity, RoonBridge respawn + reaper
+├── tools/
+│   └── roon-pack/                     # Standalone static Rust CLI (macOS/Windows/Linux): tar.bz2 -> single-frame roon-overlay.cpio.zst + concat
 ├── libs/
 │   ├── build-libusb-netlink.sh        # Cross-compiles libusb-1.0.so.0 with --disable-udev
 │   └── build-alsa-hwonly.sh           # Tier 1: cross-compiles hw-only libasound.so.2 (--with-pcm-plugins=hw)
-├── rootfs/                            # Shared by both RPi4 & RPi5
-│   ├── fetch-roonbridge.sh            # Downloads & verifies RoonBridge_linuxarmv8.tar.bz2
-│   ├── harvest-trixie-sysroot.sh      # Extracts exact glibc/OpenSSL .so closure + runs ldconfig
-│   ├── assemble-initramfs.sh          # Builds deterministic zstd initramfs8
+├── rootfs/                            # 100% open-source base shared by both RPi4 & RPi5 (zero Roon files)
+│   ├── harvest-trixie-sysroot.sh      # Extracts exact glibc/OpenSSL .so closure + runs ldconfig + generates LICENSES manifest
+│   ├── assemble-base-initramfs.sh     # Builds deterministic single-frame zstd base-initramfs8 (`zstd -19 -T1`)
 │   └── etc/
 │       ├── passwd
 │       ├── group
@@ -780,8 +811,8 @@ roon-pi-appliance/
     ├── rpi5/
     │   ├── config.txt
     │   └── cmdline.txt
-    ├── pack-sdcard.sh                 # Emits flashable single-FAT32-partition .img for BOARD=rpi4|rpi5
-    └── pack-bootimg.sh                # Emits single-file boot.img for RPi4/RPi5 boot_ramdisk / HTTP boot
+    ├── pack-sdcard-base.sh            # Emits redistributable single-FAT32-partition base .img for BOARD=rpi4|rpi5
+    └── pack-bootimg.sh                # Local user helper: emits single-file boot.img for RPi4/RPi5 boot_ramdisk / HTTP boot
 ```
 
 ---
@@ -799,7 +830,7 @@ roon-pi-appliance/
    ```
    - Confirm VID:PID (`0x30be:xxxx`), supported altsets (`S16_LE`, `S24_3LE`, `S32_LE`), full sample-rate table (`44100` through `384000`), and absence of HID interfaces.
 2. **Inspect RoonBridge 2.71+ layout & scripts:**
-   - Extract `RoonBridge_linuxarmv8.tar.bz2` and inspect `start.sh` and `check.sh` to capture the exact executable path, CLI arguments, env vars, and restart exit codes.
+   - Extract your local `RoonBridge_linuxarmv8.tar.bz2` and inspect `start.sh` and `check.sh` to capture the exact executable path, CLI arguments, env vars, and restart exit codes.
 3. **Capture exact ELF dynamic dependency closure & ALSA `snd_*` symbol imports:**
    ```bash
    find /opt/RoonBridge -type f -executable -o -name '*.so*' \
@@ -833,19 +864,24 @@ roon-pi-appliance/
 3. **Cross-compile minimal audio & USB libraries (`libs/`):**
    - `build-libusb-netlink.sh`: Cross-compile `libusb-1.0.so.0` with `--disable-udev`; confirm `aarch64-linux-gnu-readelf -d` lists **zero** `libudev.so.1` dependency.
    - `build-alsa-hwonly.sh` *(Tier 1 baseline)*: Cross-compile `libasound.so.2` with `--with-pcm-plugins=hw --with-ctl-plugins=hw --with-max-cards=1` (and `--disable-mixer` if Phase 1 confirmed unused); verify every `snd_*` symbol imported by `RAATServer` is exported.
-4. **Implement unified static Rust `/init`:**
+4. **Implement unified static Rust `/init` & standalone `roon-pack` CLI:**
    - Verify `file init` reports `ELF 64-bit LSB executable, ARM aarch64, statically linked`.
-   - Unit-test DHCPv4 encode/decode, `cmdline.txt` parser, board-agnostic `/proc/interrupts` parser (covering both `bcmgenet`/`xhci_hcd` and `macb`/`xhci-hcd:usb*`), and deterministic UUIDv5 derivation on host x86_64.
-5. **Assemble shared `initramfs8`:**
-   - Validate every binary inside the staged rootfs against the staged `/lib/aarch64-linux-gnu` via an `aarch64` ELF `NEEDED` closure check (fail the build on any missing `.so`).
-   - Pack deterministically (`cpio -H newc --reproducible | zstd -19`).
+   - Unit-test DHCPv4 encode/decode, `cmdline.txt` parser, board-agnostic `/proc/interrupts` parser (covering both `bcmgenet`/`xhci_hcd` and `macb`/`xhci-hcd:usb*`), deterministic UUIDv5 derivation, and `payload.rs` tar path sanitization / SHA-256 verification on host x86_64.
+   - Build `tools/roon-pack` and verify `roon-pack` emits a valid single-frame zstd CPIO (`TRAILER!!!`, `zstd -T1`) that cleanly concatenates onto `base-initramfs8`.
+5. **Assemble 100% open-source `base-initramfs8`:**
+   - Validate all base shared libraries and `/init` inside the staged rootfs (confirm **zero** Roon Labs binaries present) and emit the `LICENSES/` + pinned source-URL manifest.
+   - Pack deterministically as a single zstd frame (`cpio -H newc --reproducible | zstd -19 -T1`) so Mode B concatenation works reliably in Linux's `unpack_to_rootfs()`.
+   - Run an optional local ELF `NEEDED` closure check against a user-provided local `RoonBridge_linuxarmv8.tar.bz2` during testing to ensure zero missing `.so` libraries.
 
 ---
 
 ### Phase 3: Staged Bring-Up (QEMU -> Board UART -> Yggdrasil Unison 384)
 
 1. **QEMU Fast-Loop Smoke Test (`qemu-system-aarch64`):**
-   - Boot `initramfs8` against a QEMU `virt` ARM64 kernel with `virtio-net` first to verify `/init` mounts, RTNetlink, DHCPv4, `224.0.0.0/4` multicast route, `RLIMIT_NOFILE`, `.NET 10` dynamic linker resolution, and `RoonBridge` + `RAATServer` process startup in seconds.
+   - Boot against a QEMU `virt` ARM64 kernel with `virtio-net` to test:
+     - `base-initramfs8` alone (no payload) -> verifies clean diagnostic message & idle without crash loop.
+     - **Mode B** (`cat base-initramfs8 roon-overlay.cpio.zst > initramfs8`) -> verifies Linux single-frame zstd concatenation unpacks `/opt/RoonBridge` cleanly into rootfs.
+     - **Mode A / Mode C** -> verifies `/init` mounts, RTNetlink, DHCPv4, `224.0.0.0/4` multicast route, `payload.rs` extraction, `RLIMIT_NOFILE`, `.NET 10` dynamic linker resolution, and `RoonBridge` + `RAATServer` process startup in seconds.
 2. **Hardware Bring-Up over UART (`115200 8N1`):**
    - **RPi4:** USB-TTL on GPIO 14/15 (`console=serial0,115200`, `enable_uart=1`).
    - **RPi5:** USB-TTL on dedicated 3-pin JST-SH Debug UART (`console=ttyAMA10,115200`).
@@ -860,13 +896,14 @@ roon-pi-appliance/
 
 | Test Case | Verification Method | Pass Criteria |
 | :--- | :--- | :--- |
+| **User-Supplied Payload Provisioning (Modes A/B/C)** | Boot with (1) no payload, (2) Mode A FAT32 `RoonBridge_linuxarmv8.tar.bz2`, (3) Mode B `roon-pack` concatenated `initramfs8`, and (4) Mode C `roon.url=` with valid & tampered `roon.sha256=` | Missing payload idles cleanly with UART notice; Mode A extracts read-only and unmounts FAT32; Mode B unpacks both single-frame zstd CPIOs with zero `unpack_to_rootfs` errors; Mode C rejects SHA-256 mismatch. |
 | **Bit-Perfect Signal Path** | Play 44.1/16, 48/24, 88.2/24, 96/24, 176.4/24, 192/24, 352.8/24, and 384/32 PCM in Roon | Roon Signal Path shows lossless purple star, `RAAT` -> direct ALSA `hw:0,0`, zero resampling; Yggdrasil sample-rate LEDs / Forkbeard display match each rate exactly. |
 | **Clock-Family & Relay Switching** | Alternate tracks across `44.1 kHz <-> 48 kHz` and jump `44.1 kHz -> 384 kHz` | Clean single relay mute/unmute transition; zero clipped track starts (tune Roon Resync Delay 250–500 ms if needed); zero smeared/distorted audio or spurious clicks while idle. |
 | **DSD Source Handling** | Play a DSD64/128 track with Roon Core set to `Convert to PCM` | Roon Core converts DSD to 176.4/352.8 kHz PCM cleanly; Yggdrasil locks and plays without static or errors. |
 | **Multi-Room Clock Sync** | Group Pi + Yggdrasil zone with a second Roon zone | Synchronized playback with zero skips (confirms dynamic UDP `30000–65535` clock sync is healthy). |
 | **Unison 384 Hot-Plug / Power-Cycle (No `udev`)** | Unplug USB cable (or toggle Yggdrasil rear power / input), wait 10 s, reconnect | Netlink `libusb` + kernel `devtmpfs` re-expose `card0`; zone automatically reappears in Roon Core without rebooting Pi. |
 | **LAN Cable Bounce, EEE & DHCP Renewal** | Unplug Ethernet 15 s and reconnect; force short DHCP lease (120 s); monitor for link flaps (especially on RPi5 `macb`) | `/init` rebinds IPv4 and re-adds multicast route cleanly; Roon Core re-discovers endpoint; zero EEE link flaps and zero audio dropouts on lease renewal. |
-| **Hard Power-Loss Immunity** | Pull Pi USB-C power abruptly 5× mid-playback | Reboots cleanly (~3–5 s RPi4 / ~2–3 s RPi5); Roon Core retains exact Yggdrasil zone name, Fixed Volume, Resync Delay, and DSP profile without re-enabling. |
+| **Hard Power-Loss Immunity** | Pull Pi USB-C power abruptly 5× mid-playback | Reboots cleanly (~3–5 s RPi4 / ~2–3 s RPi5 in Mode B); Roon Core retains exact Yggdrasil zone name, Fixed Volume, Resync Delay, and DSP profile without re-enabling. |
 | **IRQ, RT & Thermal Audit** | Temporary debug dump of `/proc/interrupts`, `chrt`/`taskset`, and `/sys/class/thermal/thermal_zone0/temp` during 384 kHz playback | Ethernet IRQ increments only on CPU0; USB xHCI IRQ increments only on CPU1; `RAATServer` runs on CPU2–3 with zero underruns; SoC temp stays well below throttle (<75 °C). |
 | **24-Hour Continuous Soak** | Stream continuous mixed-rate playlist for 24 h | Zero XRUNs/dropouts; `/var/roon` `tmpfs` usage stays flat under the 4 MiB log cap. |
 
@@ -875,6 +912,6 @@ roon-pi-appliance/
 ### Phase 5: Production Lock-Down & Optional Diskless Switch
 
 1. Remove debug serial flags (`enable_uart=1` on RPi4; `console=...` on both) and restore `quiet loglevel=3` in `cmdline.txt` (optionally also set `CONFIG_SERIAL_AMBA_PL011=n` / `CONFIG_SERIAL_8250=n`, though keeping one UART driver costs ~30 KB and helps field debugging).
-2. Strip debug info from `/init`, confirm production image sizes (`kernel8.img` ~3–4.5 MB, `initramfs8` ~35–65 MB).
-3. *(Optional)* For a 100% diskless build (Mode 1 deterministic UUIDs), disable `CONFIG_MMC=n`, `CONFIG_VFAT_FS=n`, `CONFIG_COMMON_CLK_RP1_SDIO=n`, and `CONFIG_BLOCK=n`, pack into `boot.img` via `just bootimg rpi4` or `just bootimg rpi5`, configure SPI EEPROM for HTTP/TFTP boot (`BOOT_ORDER=0xf71` or `0xf21`), and remove the microSD card.
-4. *(Maintenance workflow)* When Roon Labs releases a new `RoonBridge` build, re-run `just all rpi4` / `just all rpi5` to produce a fresh immutable `initramfs8` / `boot.img` and swap the single file atomically.
+2. Strip debug info from `/init`, confirm production image sizes (`kernel8.img` ~3–4.5 MB, open-source `base-initramfs8` ~10–15 MB, Mode B user-concatenated `initramfs8` ~35–65 MB).
+3. *(Optional)* For a 100% diskless build (Mode B overlay or Mode C `roon.url=`, with Mode 1 deterministic UUIDs), disable `CONFIG_MMC=n`, `CONFIG_VFAT_FS=n`, `CONFIG_COMMON_CLK_RP1_SDIO=n`, and `CONFIG_BLOCK=n`, pack into `boot.img` via `just bootimg rpi4` or `just bootimg rpi5`, configure SPI EEPROM for HTTP/TFTP boot (`BOOT_ORDER=0xf71` or `0xf21`), and remove the microSD card.
+4. *(Maintenance workflow)* When Roon Labs releases a new `RoonBridge` build, users download the fresh `RoonBridge_linuxarmv8.tar.bz2` directly from Roon Labs and either drop it onto FAT32 (**Mode A**), re-run `roon-pack` in ~1 s (**Mode B**), or update their LAN HTTP mirror + `roon.sha256=` (**Mode C**)—zero kernel or base firmware rebuild required.
