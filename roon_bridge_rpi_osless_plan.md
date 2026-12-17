@@ -50,7 +50,7 @@ flowchart TD
 | **Kernel Page Size** | Native 4 KiB (`CONFIG_ARM64_4K_PAGES=y`) | Defaults to 16 KiB in `bcm2712_defconfig` — **explicitly override to `CONFIG_ARM64_4K_PAGES=y`** (booted as `kernel8.img`) to guarantee 100% compatibility with RoonBridge's `.NET 10` / native RAAT binaries |
 | **USB Host Stack** | `USB_XHCI_PCI` (VL805) + mandatory VPU mailbox `RPI_FIRMWARE_NOTIFY_XHCI_RESET` (`RESET_RASPBERRYPI=y`) + `SWIOTLB` (3 GiB PCIe DMA ceiling) | `MFD_RP1` + `USB_DWC3` + `USB_XHCI_HCD` (**two independent xHCI host controllers**, no VL805 reset quirk, no 3 GiB DMA ceiling) |
 | **Ethernet Driver & PHY** | `BCMGENET` + `MDIO_BCM_UNIMAC` + `BROADCOM_PHY` (`BCM54213PE`) | `MACB` (Cadence GEM on RP1) + `BROADCOM_PHY` (`BCM54213PE`) |
-| **EEE (802.3az) Handling** | `dtparam=eee=off` in `config.txt` (prevents `BCM54213PE` LPI link flaps) | `dtparam=eee=off` in `config.txt` **plus** recommend disabling EEE on your LAN switch port (some `macb` builds cannot toggle EEE via `ethtool`) |
+| **EEE (802.3az) Handling** | `dtparam=eee=off` in `config.txt` (prevents `BCM54213PE` LPI link flaps) | Disable EEE on your LAN switch port (`dtparam=eee=off` is only wired in RPi4's DTB, not `bcm2712-rpi.dtsi`) |
 | **Bring-Up Serial UART** | GPIO 14/15 (`console=serial0,115200`, requires `enable_uart=1`) | Dedicated 3-pin JST-SH Debug UART header (**`console=ttyAMA10,115200`**) |
 | **Thermals & Power** | Cool with passive heatsink (~2.5–3 W idle) | Slightly warmer (~3–4 W idle): use a passive aluminum case (zero fan drivers needed), or keep `PWM_RP1` + `SENSORS_PWM_FAN` if using the RPi5 Active Cooler |
 | **Cold Boot to Roon Ready** | ~3–5 seconds | ~2–3 seconds |
@@ -126,13 +126,22 @@ boot_delay=0
 camera_auto_detect=0
 display_auto_detect=0
 
-# Silence unused radios & onboard audio so Yggdrasil is strictly ALSA card0
+# Silence unused radios, header buses & onboard audio so Yggdrasil is strictly ALSA card0
 dtoverlay=disable-wifi
 dtoverlay=disable-bt
 dtparam=audio=off
+dtparam=i2c_arm=off
+dtparam=spi=off
+dtparam=i2s=off
 
-# Disable Ethernet Energy-Efficient Ethernet (EEE) on BCM54213PE
+# Disable Ethernet EEE and turn off flashing RJ45 PHY LEDs (4 = Off on Pi 4/5 BCM54213PE)
 dtparam=eee=off
+dtparam=eth_led0=4
+dtparam=eth_led1=4
+
+# Optional (only if CONFIG_LEDS_CLASS=y is retained): silence board ACT/PWR LEDs
+# dtparam=act_led_trigger=none
+# dtparam=pwr_led_trigger=none
 
 # Uncomment ONLY during Phase 3 UART bring-up (GPIO 14/15):
 # enable_uart=1
@@ -158,15 +167,27 @@ boot_delay=0
 camera_auto_detect=0
 display_auto_detect=0
 
-# Silence unused radios & onboard audio so Yggdrasil is strictly ALSA card0
+# Silence unused radios, header buses & onboard audio so Yggdrasil is strictly ALSA card0
+# (External pciex1 FPC slot already defaults to off in bcm2712-rpi.dtsi; internal RP1 stays on)
 dtoverlay=disable-wifi
 dtoverlay=disable-bt
 dtparam=audio=off
+dtparam=i2c_arm=off
+dtparam=spi=off
+dtparam=i2s=off
 
-# Disable Ethernet EEE on RP1 MACB / BCM54213PE (also disable on switch port)
-dtparam=eee=off
+# Turn off flashing RJ45 PHY LEDs (4 = Off on Pi 4/5 BCM54213PE)
+# Note: dtparam=eee=off is RPi4-only; disable 802.3az EEE on your LAN switch port instead
+dtparam=eth_led0=4
+dtparam=eth_led1=4
 
-# Optional: force quiet passive operation or tune RPi5 Active Cooler curve if installed
+# Optional: disable onboard RTC if not needed, or silence Active Cooler on passive cases
+# dtparam=rtc=off
+# dtparam=cooling_fan=off
+# dtparam=act_led_trigger=none
+# dtparam=pwr_led_trigger=none
+
+# Optional: tune RPi5 Active Cooler curve if installed
 # dtparam=fan_temp0=55000,fan_temp0_hyst=5000,fan_temp0_speed=75
 ```
 
@@ -195,7 +216,7 @@ Use the official `raspberrypi/linux` **`rpi-6.12.y`** LTS branch for both target
 Applied on top of `bcm2711_defconfig` (RPi4) or `bcm2712_defconfig` (RPi5) via `scripts/kconfig/merge_config.sh`:
 
 ```kconfig
-# --- Monolithic, 4 KiB Pages & Real-Time ---
+# --- Monolithic, 4 KiB Pages, Real-Time & Zero DVFS Jitter ---
 CONFIG_MODULES=n
 CONFIG_EXPERT=y
 CONFIG_ARM64_4K_PAGES=y
@@ -204,6 +225,16 @@ CONFIG_PREEMPT_RT=y
 CONFIG_NO_HZ_FULL=y
 CONFIG_HIGH_RES_TIMERS=y
 CONFIG_IRQ_FORCED_THREADING=y
+CONFIG_HOTPLUG_CPU=n
+CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_ONDEMAND=n
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=n
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE=n
+CONFIG_CPU_FREQ_GOV_POWERSAVE=n
+CONFIG_CPU_FREQ_GOV_USERSPACE=n
+CONFIG_CPU_FREQ_STAT=n
+# Optional (zero C-state wake latency; adds ~0.3-0.5 W idle heat — use good heatsink/case):
+# CONFIG_CPU_IDLE=n
 
 # --- Initramfs Compression (zstd only) ---
 CONFIG_BLK_DEV_INITRD=y
@@ -231,6 +262,8 @@ CONFIG_INOTIFY_USER=y
 CONFIG_POSIX_TIMERS=y
 CONFIG_AIO=y
 CONFIG_IO_URING=n
+# Test in Phase 1 before disabling (CoreCLR uses POSIX futex/shm, not SysV IPC):
+# CONFIG_SYSVIPC=n
 
 # --- Core Platform, PCIe Performance & USB Audio (UAC2 PCM) ---
 CONFIG_ARCH_BCM=y
@@ -248,13 +281,15 @@ CONFIG_USB=y
 CONFIG_USB_XHCI_HCD=y
 CONFIG_USB_ANNOUNCE_NEW_DEVICES=y
 
-# --- USB Audio Class 2.0 (Built-in, zero onboard/HDMI/I2S audio) ---
+# --- USB Audio Class 2.0 (Built-in, zero onboard/HDMI/I2S/OSS audio) ---
 CONFIG_SOUND=y
 CONFIG_SND=y
 CONFIG_SND_TIMER=y
 CONFIG_SND_PCM=y
 CONFIG_SND_HWDEP=y
 CONFIG_SND_RAWMIDI=n
+CONFIG_SND_OSSEMUL=n
+CONFIG_SND_DESIGNWARE_PCM=n
 CONFIG_SND_USB=y
 CONFIG_SND_USB_AUDIO=y
 CONFIG_SND_BCM2835=n
@@ -275,7 +310,8 @@ CONFIG_PHYLIB=y
 CONFIG_BROADCOM_PHY=y
 
 # --- Optional: SD FAT32 (ONLY if reading roon-state.tar from boot partition) ---
-# Set these to =n for 100% diskless / deterministic-UUID builds:
+# For 100% diskless / deterministic-UUID builds, set these to =n
+# (along with CONFIG_COMMON_CLK_RP1_SDIO=n and CONFIG_BLOCK=n):
 CONFIG_MMC=y
 CONFIG_MMC_BLOCK=y
 CONFIG_MMC_SDHCI=y
@@ -288,8 +324,10 @@ CONFIG_NLS_ISO8859_1=y
 # --- Serial Console (keep for UART bring-up; optionally disable in final prod) ---
 CONFIG_SERIAL_AMBA_PL011=y
 CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+CONFIG_SERIAL_DEV_BUS=n
+CONFIG_TTY_PRINTK=n
 
-# --- Aggressive Stripping (Zero Bloat) ---
+# --- Aggressive Stripping: Unused Radios, Display, Input & Storage ---
 CONFIG_WLAN=n
 CONFIG_WIRELESS=n
 CONFIG_CFG80211=n
@@ -299,26 +337,118 @@ CONFIG_RFKILL=n
 CONFIG_DRM=n
 CONFIG_FB=n
 CONFIG_VT=n
+CONFIG_LOGO=n
+CONFIG_AUXDISPLAY=n
+CONFIG_ACCESSIBILITY=n
 CONFIG_MEDIA_SUPPORT=n
+CONFIG_RC_CORE=n
+CONFIG_LIRC=n
+CONFIG_STAGING=n
 CONFIG_INPUT=n
 CONFIG_HID=n
 CONFIG_USB_HID=n
 CONFIG_USB_STORAGE=n
+CONFIG_USB_UAS=n
 CONFIG_SCSI=n
 CONFIG_ATA=n
 CONFIG_NVME_CORE=n
+CONFIG_BLK_DEV_NVME=n
+CONFIG_BLK_DEV_SD=n
+CONFIG_BLK_DEV_LOOP=n
+CONFIG_BLK_DEV_RAM=n
+CONFIG_MD=n
+CONFIG_ZSWAP=n
 CONFIG_EXT4_FS=n
 CONFIG_BTRFS_FS=n
+CONFIG_F2FS_FS=n
+CONFIG_MSDOS_FS=n
+CONFIG_AUTOFS_FS=n
 CONFIG_FUSE_FS=n
+CONFIG_FSCACHE=n
+CONFIG_FS_ENCRYPTION=n
+CONFIG_PARTITION_ADVANCED=n
 CONFIG_NETWORK_FILESYSTEMS=n
+
+# --- Aggressive Stripping: Unused Onboard Hardware & Buses (Built-in =y in Stock Defconfigs) ---
+CONFIG_USB_GADGET=n
+CONFIG_USB_DWC2=n
+CONFIG_USB_DWCOTG=n
+CONFIG_NOP_USB_XCEIV=n
+CONFIG_USB_USBNET=n
+CONFIG_USB_LAN78XX=n
+CONFIG_USB_NET_SMSC95XX=n
+CONFIG_MICREL_PHY=n
+CONFIG_MAXLINEAR_86110_PHY=n
+CONFIG_BCM2835_VCHIQ=n
+CONFIG_BRCM_CHAR_DRIVERS=n
+CONFIG_BCM_VCIO=n
+CONFIG_CMA=n
+CONFIG_DMA_CMA=n
+CONFIG_DMABUF_HEAPS=n
+CONFIG_UDMABUF=n
+CONFIG_SPI=n
+CONFIG_I2C=n
+CONFIG_MFD_STMPE=n
+CONFIG_MFD_WM5102=n
+CONFIG_GPIO_STMPE=n
+CONFIG_GPIO_PCA953X_IRQ=n
+CONFIG_GPIO_SYSFS=n
+CONFIG_BCM2835_THERMAL=n
+CONFIG_LEDS_CLASS=n
+# Optional: disable watchdog (or keep CONFIG_BCM2835_WDT=y so /init can auto-reset on lockup)
+# CONFIG_WATCHDOG=n
+
+# --- Aggressive Stripping: Unused Kernel Subsystems, Tracing & Network Bloat ---
+CONFIG_VIRTUALIZATION=n
+CONFIG_KVM=n
+CONFIG_COMPAT=n
+CONFIG_ARMV8_DEPRECATED=n
+CONFIG_ANDROID_BINDER_IPC=n
+CONFIG_ANDROID_BINDERFS=n
+CONFIG_CHECKPOINT_RESTORE=n
+CONFIG_BSD_PROCESS_ACCT=n
+CONFIG_POSIX_MQUEUE=n
+CONFIG_FANOTIFY=n
+CONFIG_UEVENT_HELPER=n
+CONFIG_OF_CONFIGFS=n
+CONFIG_SUSPEND=n
 CONFIG_NETFILTER=n
 CONFIG_IPV6=n
+CONFIG_MPTCP=n
+CONFIG_HAMRADIO=n
+CONFIG_IP_ADVANCED_ROUTER=n
+CONFIG_IP_MROUTE=n
+CONFIG_NET_SCHED=n
+CONFIG_NET_CLS_ACT=n
+CONFIG_NETKIT=n
+CONFIG_IP_PNP=n
+CONFIG_TCP_CONG_ADVANCED=n
+CONFIG_NETWORK_PHY_TIMESTAMPING=n
+CONFIG_SCHED_AUTOGROUP=n
 CONFIG_CGROUPS=n
 CONFIG_NAMESPACES=n
 CONFIG_BPF_SYSCALL=n
+CONFIG_BPF_JIT=n
 CONFIG_SECURITY=n
 CONFIG_AUDIT=n
 CONFIG_SWAP=n
+CONFIG_FTRACE=n
+CONFIG_FTRACE_SYSCALLS=n
+CONFIG_FUNCTION_PROFILER=n
+CONFIG_SCHED_TRACER=n
+CONFIG_STACK_TRACER=n
+CONFIG_LATENCYTOP=n
+CONFIG_PROFILING=n
+CONFIG_KGDB=n
+CONFIG_PSTORE=n
+CONFIG_IKCONFIG_PROC=n
+CONFIG_DETECT_HUNG_TASK=n
+CONFIG_TASKSTATS=n
+CONFIG_TASK_DELAY_ACCT=n
+CONFIG_TASK_IO_ACCOUNTING=n
+CONFIG_PSI=n
+CONFIG_GENERIC_IRQ_DEBUGFS=n
+CONFIG_PM_DEBUG=n
 CONFIG_KALLSYMS=n
 CONFIG_DEBUG_KERNEL=n
 ```
@@ -343,7 +473,16 @@ CONFIG_BCM7XXX_PHY=y
 CONFIG_MDIO_BCM_UNIMAC=y
 CONFIG_MACB=n
 
-# --- RPi4 Mini-UART Console (GPIO 14/15) ---
+# --- RPi4 Thermal Monitoring & Board-Specific Stripping (No RTC, No RP1/PWM Fan, No NUMA) ---
+CONFIG_THERMAL=y
+CONFIG_BCM2711_THERMAL=y
+CONFIG_NUMA=n
+CONFIG_PWM=n
+CONFIG_PWM_BRCMSTB=n
+CONFIG_PWM_RP1=n
+CONFIG_RTC_CLASS=n
+
+# --- RPi4 Mini-UART Console (GPIO 14/15; optionally disable after Phase 3 bring-up) ---
 CONFIG_SERIAL_8250=y
 CONFIG_SERIAL_8250_CONSOLE=y
 CONFIG_SERIAL_8250_BCM2835AUX=y
@@ -376,19 +515,38 @@ CONFIG_NET_VENDOR_CADENCE=y
 CONFIG_MACB=y
 CONFIG_BCMGENET=n
 
-# --- RPi5 Thermals & Active Cooler (keep if using official PWM fan; optional for passive case) ---
+# --- RPi5 Fake NUMA (4-way SDRAM bank interleaving — keep enabled for memory bandwidth) ---
+CONFIG_NUMA=y
+CONFIG_NUMA_EMU=y
+
+# --- RPi5 Thermals & Active Cooler ---
+# If passively cooled (no Active Cooler), set CONFIG_PWM=n, CONFIG_PWM_RP1=n, CONFIG_SENSORS_PWM_FAN=n:
 CONFIG_THERMAL=y
 CONFIG_BCM2711_THERMAL=y
 CONFIG_HWMON=y
 CONFIG_PWM=y
 CONFIG_PWM_RP1=y
 CONFIG_SENSORS_PWM_FAN=y
+# Optional: disable RPi5 onboard RTC if wall-clock persistence across reboots isn't needed
+# CONFIG_RTC_CLASS=n
 ```
 
 *RPi5-specific pitfalls handled:*
 1. **4 KiB Page Override:** `bcm2712_defconfig` enables `CONFIG_ARM64_16K_PAGES=y` by default; `common_roon_usbdac.fragment` flips this to `CONFIG_ARM64_4K_PAGES=y` so closed-source `.NET 10` / RAAT binaries never trip on 16 KiB ELF alignment or allocator assumptions.
 2. **RP1 MSI-X & Clock Tree:** `CONFIG_BCM2712_MIP=y`, `CONFIG_MFD_RP1=y`, `CONFIG_COMMON_CLK_RP1=y`, and `CONFIG_PINCTRL_RP1=y` are all strictly required built-in (`=y`) so RP1 Ethernet and USB probe with `CONFIG_MODULES=n`.
 3. **Thermal Sensor Naming:** BCM2712 reuses `CONFIG_BCM2711_THERMAL=y` in `rpi-6.12.y`; `CONFIG_SENSORS_PWM_FAN` defaults to `=m` in `bcm2712_defconfig` and must be promoted to `=y` if using the RPi5 Active Cooler.
+
+#### Do-Not-Disable Traps (Look Unused, Actually Required)
+
+| Kconfig Symbol(s) | Why It Must Stay Enabled |
+| :--- | :--- |
+| `CONFIG_PM=y` & `CONFIG_RASPBERRYPI_POWER=y` | Even with `CONFIG_SUSPEND=n`, `PM_GENERIC_DOMAINS` is used by VPU firmware to power up PCIe/USB/Ethernet blocks at boot. |
+| `CONFIG_REGULATOR=y`, `CONFIG_REGULATOR_FIXED_VOLTAGE=y` *(+ `REGULATOR_GPIO=y` on RPi4 SD)* | Required by Device Tree power rails for PCIe, USB, and SDIO. |
+| `CONFIG_DMADEVICES=y` (`DMA_BCM2835` / `DW_AXI_DMAC`) | Used internally by SoC and RP1 peripheral engines. |
+| `CONFIG_HW_RANDOM=y` | Prevents `getrandom()` from stalling `.NET 10` / OpenSSL startup during a fast ~2–3 s headless boot. |
+| `CONFIG_MFD_SYSCON=y` | Required dependency of `CONFIG_BCM2711_THERMAL` and SoC syscon registers. |
+| `CONFIG_NUMA=y` / `CONFIG_NUMA_EMU=y` *(RPi5 only)* | Pi 5 uses 4-way fake NUMA (`numa=fake=4`) to interleave allocations across BCM2712's SDRAM banks for higher memory bandwidth. Safe to turn off on RPi4. |
+| `CONFIG_ARM64_ERRATUM_*=y` | Cortex-A72/A76 silicon errata mitigations—always keep enabled. |
 
 > [!NOTE]
 > Because Schiit Yggdrasil Unison 384 exposes **zero USB HID interfaces** (pure UAC2 audio only), **`CONFIG_HID=n` and `CONFIG_USB_HID=n` are unconditionally safe** on both boards—saving kernel size and completely eliminating the known RoonBridge 2.60+ `libusb` bug where `RAATServer`'s USB scan detaches `usbhid` drivers.
@@ -716,7 +874,7 @@ roon-pi-appliance/
 
 ### Phase 5: Production Lock-Down & Optional Diskless Switch
 
-1. Remove debug serial flags (`enable_uart=1` on RPi4; `console=...` on both) and restore `quiet loglevel=3` in `cmdline.txt`.
-2. Strip debug info from `/init`, confirm production image sizes (`kernel8.img` ~4.5 MB, `initramfs8` ~35–65 MB).
-3. *(Optional)* Pack into `boot.img` via `just bootimg rpi4` or `just bootimg rpi5`, configure SPI EEPROM for HTTP/TFTP boot (`BOOT_ORDER=0xf71` or `0xf21`), remove the microSD card, and run completely diskless.
+1. Remove debug serial flags (`enable_uart=1` on RPi4; `console=...` on both) and restore `quiet loglevel=3` in `cmdline.txt` (optionally also set `CONFIG_SERIAL_AMBA_PL011=n` / `CONFIG_SERIAL_8250=n`, though keeping one UART driver costs ~30 KB and helps field debugging).
+2. Strip debug info from `/init`, confirm production image sizes (`kernel8.img` ~3–4.5 MB, `initramfs8` ~35–65 MB).
+3. *(Optional)* For a 100% diskless build (Mode 1 deterministic UUIDs), disable `CONFIG_MMC=n`, `CONFIG_VFAT_FS=n`, `CONFIG_COMMON_CLK_RP1_SDIO=n`, and `CONFIG_BLOCK=n`, pack into `boot.img` via `just bootimg rpi4` or `just bootimg rpi5`, configure SPI EEPROM for HTTP/TFTP boot (`BOOT_ORDER=0xf71` or `0xf21`), and remove the microSD card.
 4. *(Maintenance workflow)* When Roon Labs releases a new `RoonBridge` build, re-run `just all rpi4` / `just all rpi5` to produce a fresh immutable `initramfs8` / `boot.img` and swap the single file atomically.
