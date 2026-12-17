@@ -93,7 +93,7 @@ As of **RoonBridge 2.71 (August/September 2026)**, `RoonBridge_linuxarmv8.tar.bz
 | **Process Tree** | `RoonBridge` spawns `RoonBridgeHelper`, `RAATServer`, and `processreaper` via `fork`/`execve` | Standard Linux process model in kernel; `/init` acts as PID 1 reaper and watchdog. |
 | **C Runtime & Linker** | **`glibc >= 2.34`** (mandatory on ARM64 for `.NET 10`), `ld-linux-aarch64.so.1`, `libstdc++.so.6`, `libgcc_s.so.1`, `libz.so.1` | Harvested cleanly from a pinned **Debian 13 (Trixie) `arm64`** sysroot (`glibc 2.41`). |
 | **Crypto & Globalization** | `libssl.so.3`, `libcrypto.so.3`, and `libicu` (`.NET 10` checks for `libicu`) | Include OpenSSL 3; test `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` in Phase 1 to verify whether `libicudata` (~30 MB) can be dropped safely. |
-| **ALSA Audio** | `libasound.so.2` (>= 1.0.29), `/dev/snd/*`, `/proc/asound/card0/{usbid,stream0}`, minimal `alsa.conf` | Kernel `CONFIG_DEVTMPFS_MOUNT=y` auto-creates `/dev/snd/*` with zero `udev`; onboard audio disabled so Yggdrasil Unison 384 is always `card0` (`hw:0,0`). |
+| **ALSA Audio** | `libasound.so.2` (>= 1.0.29), `/dev/snd/*`, `/proc/asound/card0/{usbid,stream0}`, minimal `alsa.conf` | Kernel `CONFIG_DEVTMPFS_MOUNT=y` auto-creates `/dev/snd/*` with zero `udev`; onboard audio disabled so Yggdrasil Unison 384 is always `card0` (`hw:0,0`). Userspace ships a **Tier 1 stripped `hw`-only `alsa-lib`** (~200 KB, zero `dmix`/`plug`/`rate`/MIDI/UCM), with an optional **Tier 2 direct-`ioctl` shim** (~25 KB) once Phase 1 audits `RAATServer`'s exact `snd_*` symbols. |
 | **USB Enumeration** | `RAATServer` dynamically links `libusb-1.0.so.0` and probes `/dev/bus/usb/BBB/DDD` + `/sys/bus/usb` | **Critical:** Cross-compile `libusb-1.0` with **`--disable-udev`** so it uses direct kernel `NETLINK_KOBJECT_UEVENT` instead of Debian's `libudev` build—preserving full Unison 384 hot-plug/power-cycle detection without `udevd`. |
 | **FD Limit** | `ulimit -n 8192` minimum | `/init` calls `setrlimit(RLIMIT_NOFILE, 8192)` directly before spawning `RoonBridge`. |
 | **Network Ports** | UDP `9003` + multicast `239.255.90.90:9003` (SOOD), TCP `9200` (RAAT control), dynamic TCP `30000–65535` (audio), dynamic UDP `30000–65535` (clock sync) | No firewall/netfilter in kernel; `/init` adds explicit `224.0.0.0/4 dev eth0` multicast route so SOOD works even without a default gateway. |
@@ -489,7 +489,7 @@ Everything in userspace lives inside one shared `initramfs8` (zstd-compressed CP
 │   ├── libz.so.1
 │   ├── libssl.so.3
 │   ├── libcrypto.so.3
-│   ├── libasound.so.2
+│   ├── libasound.so.2                # Tier 1: cross-compiled hw-only alsa-lib (~200 KB, zero DSP/mixing)
 │   ├── libusb-1.0.so.0               # Cross-compiled with --disable-udev (netlink hotplug!)
 │   └── [libicu*.so.*]                # Omitted if DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 passes
 └── opt/RoonBridge/
@@ -514,8 +514,38 @@ make -j"$(nproc)"
 ```
 Result: `libusb-1.0.so.0` depends **only on `libc.so.6`**, enumerates devices directly via `/sys/bus/usb` + `/dev/bus/usb`, and receives live hot-plug events directly from kernel `NETLINK_KOBJECT_UEVENT`—so power-cycling or unplugging/replugging your Yggdrasil works seamlessly without `udev`.
 
-#### Minimal `/etc/alsa/alsa.conf`
-Strip out `dmix`, `dsnoop`, `plug`, `pulse`, `pipewire`, and multi-card routing. Provide only the minimal `defaults.ctl.*`, `defaults.pcm.*`, and `pcm.hw` / `ctl.hw` definitions from upstream `alsa-lib` so `RAATServer` opens `hw:CARD=...,DEV=0` directly in exclusive bit-perfect mode with zero software resampling.
+#### Critical Detail: Tier 1 Stripped `hw`-Only `libasound.so.2` (Baseline)
+Instead of harvesting Debian's full `libasound2` (~1.1 MB + ~200 KB of plugin configs), cross-compile `alsa-lib` from source with every software mixer, resampler, MIDI, UCM, and topology layer compiled out:
+```bash
+./configure \
+  --host=aarch64-linux-gnu \
+  --with-pcm-plugins=hw \
+  --with-ctl-plugins=hw \
+  --with-max-cards=1 \
+  --disable-aload \
+  --disable-rawmidi \
+  --disable-hwdep \
+  --disable-seq \
+  --disable-ucm \
+  --disable-topology \
+  --disable-old-symbols \
+  --disable-mixer-modules \
+  --disable-python \
+  --disable-static \
+  --enable-shared \
+  --prefix=/usr
+make -j"$(nproc)"
+```
+*(Keep `--enable-mixer` enabled by default unless Phase 1's `nm -D` / `readelf -Ws` audit confirms `RAATServer` does not resolve `snd_mixer_*` symbols at load time—even though Yggdrasil Unison 384 uses Fixed Volume.)*
+
+- **Bit-perfect zero-copy path:** Produces a ~180–250 KB thin pass-through directly to `hw:0,0` (`/dev/snd/pcmC0D0p`) with zero `dmix`, `plug`, `rate`, `softvol`, MIDI, or UCM code compiled into the binary. `RAATServer` writes raw integer PCM (`S16_LE` / `S24_3LE` / `S32_LE`) straight into the kernel `mmap` ring buffer (dynamically sized by `RAATServer` per sample rate—up to ~307 KB for 100 ms at 384 kHz / 32-bit), and kernel `snd-usb-audio` (~250–350 KB) packs those exact bytes unchanged into UAC2 asynchronous isochronous URBs inside Core 1's isolated `PREEMPT_RT` xHCI IRQ.
+- **Minimal `/etc/alsa/alsa.conf`:** Strip out `dmix`, `dsnoop`, `plug`, `pulse`, `pipewire`, and multi-card routing, keeping only the minimal `defaults.ctl.*`, `defaults.pcm.*`, and `pcm.hw` / `ctl.hw` definitions (~4 KB).
+
+#### Optional Follow-Up: Tier 2 Minimal Direct-`ioctl` `libasound.so.2` Shim
+Once Phase 1 captures the exact list of `snd_*` symbols imported by `RAATServer` and the negotiated `/proc/asound/card0/pcm0p/sub0/hw_params`, `alsa-lib` and `/etc/alsa/alsa.conf` can optionally be replaced entirely by a **~400–600 LOC C/Rust `libasound.so.2` shim (~25 KB)** issuing raw `SNDRV_PCM_IOCTL_*` + `mmap()` calls directly on `/dev/snd/pcmC0D0p` and `/dev/snd/controlC0`:
+- **Identical bit-perfection & kernel path** to Tier 1, eliminating `alsa-lib` and its config parser completely.
+- **Key implementation requirement:** Faithfully implement `snd_pcm_delay()` and `snd_pcm_status()` hardware timestamps (`htstamp`), which RAAT relies on for DAC-master clock synchronization and multi-room grouping.
+- **Why we keep kernel `snd-usb-audio` (avoiding a `CONFIG_SOUND=n` userspace `usbfs` UAC2 rewrite):** Keeping kernel `snd-usb-audio` avoids fragile `/proc/asound/card0/usbid` `openat` spoofing inside `.NET 10`, avoids per-URB userspace `ioctl`/copy overhead every 125 µs–1 ms, and keeps isochronous USB packet pacing inside the `PREEMPT_RT` Core 1 IRQ.
 
 ---
 
@@ -572,10 +602,11 @@ roon-pi-appliance/
 │       ├── state.rs                   # Deterministic serial->UUIDv5 + optional FAT32 state loader
 │       └── supervisor.rs              # RLIMIT_NOFILE, env setup, Core 2-3 affinity, RoonBridge respawn + reaper
 ├── libs/
-│   └── build-libusb-netlink.sh        # Cross-compiles libusb-1.0.so.0 with --disable-udev
+│   ├── build-libusb-netlink.sh        # Cross-compiles libusb-1.0.so.0 with --disable-udev
+│   └── build-alsa-hwonly.sh           # Tier 1: cross-compiles hw-only libasound.so.2 (--with-pcm-plugins=hw)
 ├── rootfs/                            # Shared by both RPi4 & RPi5
 │   ├── fetch-roonbridge.sh            # Downloads & verifies RoonBridge_linuxarmv8.tar.bz2
-│   ├── harvest-trixie-sysroot.sh      # Extracts exact glibc/OpenSSL/ALSA .so closure + runs ldconfig
+│   ├── harvest-trixie-sysroot.sh      # Extracts exact glibc/OpenSSL .so closure + runs ldconfig
 │   ├── assemble-initramfs.sh          # Builds deterministic zstd initramfs8
 │   └── etc/
 │       ├── passwd
@@ -611,17 +642,21 @@ roon-pi-appliance/
    - Confirm VID:PID (`0x30be:xxxx`), supported altsets (`S16_LE`, `S24_3LE`, `S32_LE`), full sample-rate table (`44100` through `384000`), and absence of HID interfaces.
 2. **Inspect RoonBridge 2.71+ layout & scripts:**
    - Extract `RoonBridge_linuxarmv8.tar.bz2` and inspect `start.sh` and `check.sh` to capture the exact executable path, CLI arguments, env vars, and restart exit codes.
-3. **Capture exact ELF dynamic dependency closure:**
+3. **Capture exact ELF dynamic dependency closure & ALSA `snd_*` symbol imports:**
    ```bash
    find /opt/RoonBridge -type f -executable -o -name '*.so*' \
      | xargs -r readelf -d 2>/dev/null | grep NEEDED | sort -u
+   find /opt/RoonBridge -type f \( -executable -o -name '*.so*' \) \
+     | xargs -r nm -D --undefined-only 2>/dev/null | grep -E ' snd_' | sort -u
    ```
-4. **Trace full lifecycle & playback with `strace`:**
+   - Confirms whether `RAATServer` imports `snd_mixer_*` (governs `--disable-mixer` in Tier 1 `alsa-lib`) and produces the exact symbol table needed if building an optional Tier 2 direct-`ioctl` `libasound.so.2` shim.
+4. **Trace full lifecycle, playback & negotiated ALSA `hw_params`:**
    ```bash
    strace -f -e trace=execve,openat,ioctl,socket,bind,setsockopt \
      -o /tmp/roon.strace /opt/RoonBridge/start.sh
    ```
    - Perform cold start -> Roon Core discovery -> 44.1/16 PCM -> 48/24 PCM -> 192/24 PCM -> 384/32 PCM -> Yggdrasil USB unplug/replug (or rear power toggle).
+   - Capture `cat /proc/asound/card0/pcm0p/sub0/hw_params` during both 44.1 kHz and 384 kHz playback to record the exact `buffer_size` and `period_size` `RAATServer` negotiates.
    - Verify whether **any** child calls `/bin/sh` or external binaries, and record exact `/etc/*`, `/usr/share/alsa/*`, `/proc/*`, `/sys/*`, and `/dev/*` paths opened.
 5. **Test `libicu` elimination & diagnostics suppression:**
    - Launch `RoonBridge` directly with `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` (with `libicu` moved aside) and `DOTNET_EnableDiagnostics=0`; confirm clean Core discovery, playback, and zero `/tmp/dotnet-diagnostic-*` sockets.
@@ -637,8 +672,9 @@ roon-pi-appliance/
    - **RPi4:** Merge `bcm2711_defconfig` + `common_roon_usbdac.fragment` + `bcm2711_rpi4.fragment` -> verify `CONFIG_ARM64_4K_PAGES=y`, `CONFIG_PREEMPT_RT=y`, `CONFIG_MODULES=n`, `CONFIG_PCIE_BRCMSTB=y`, `CONFIG_RESET_RASPBERRYPI=y`, `CONFIG_USB_XHCI_PCI=y`, `CONFIG_BCMGENET=y`, `CONFIG_MDIO_BCM_UNIMAC=y`, `CONFIG_SND_USB_AUDIO=y`, `CONFIG_HID=n`.
    - **RPi5:** Merge `bcm2712_defconfig` + `common_roon_usbdac.fragment` + `bcm2712_rpi5.fragment` -> verify `CONFIG_ARM64_4K_PAGES=y`, `CONFIG_PREEMPT_RT=y`, `CONFIG_MODULES=n`, `CONFIG_BCM2712_MIP=y`, `CONFIG_MFD_RP1=y`, `CONFIG_COMMON_CLK_RP1=y`, `CONFIG_USB_DWC3=y`, `CONFIG_MACB=y`, `CONFIG_BROADCOM_PHY=y`, `CONFIG_SND_USB_AUDIO=y`, `CONFIG_HID=n`.
    - Produce `Image.gz` (`kernel8.img`) and matching `.dtb` (`bcm2711-rpi-4-b.dtb` or `bcm2712-rpi-5-b.dtb`).
-3. **Cross-compile `libusb-1.0.so.0` (`--disable-udev`):**
-   - Confirm `aarch64-linux-gnu-readelf -d libusb-1.0.so.0` lists **zero** `libudev.so.1` dependency.
+3. **Cross-compile minimal audio & USB libraries (`libs/`):**
+   - `build-libusb-netlink.sh`: Cross-compile `libusb-1.0.so.0` with `--disable-udev`; confirm `aarch64-linux-gnu-readelf -d` lists **zero** `libudev.so.1` dependency.
+   - `build-alsa-hwonly.sh` *(Tier 1 baseline)*: Cross-compile `libasound.so.2` with `--with-pcm-plugins=hw --with-ctl-plugins=hw --with-max-cards=1` (and `--disable-mixer` if Phase 1 confirmed unused); verify every `snd_*` symbol imported by `RAATServer` is exported.
 4. **Implement unified static Rust `/init`:**
    - Verify `file init` reports `ELF 64-bit LSB executable, ARM aarch64, statically linked`.
    - Unit-test DHCPv4 encode/decode, `cmdline.txt` parser, board-agnostic `/proc/interrupts` parser (covering both `bcmgenet`/`xhci_hcd` and `macb`/`xhci-hcd:usb*`), and deterministic UUIDv5 derivation on host x86_64.
