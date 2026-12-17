@@ -287,39 +287,83 @@ sudo sqlite3 /var/lib/headscale/db.sqlite ".backup '/tmp/headscale-db-backup.sql
 
 ### Upgrading Headscale
 
-Because Headscale is installed from the official GitHub `.deb` rather than an APT repository, update it manually (which also avoids unexpected breaking `config.yaml` changes or one-way database migrations across minor versions):
+Because Headscale is installed from the official GitHub `.deb` rather than an APT repository, create a small helper script that checks whether a newer release is available, shows the release notes link, backs up your database/config, and upgrades only when needed:
 
-1. Check installed vs. latest version (and skim [Headscale Releases](https://github.com/juanfont/headscale/releases) if jumping minor versions):
+```bash
+cat <<'EOF' > ~/update-headscale.sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-   ```bash
-   headscale version
-   LATEST=$(curl -fsSL https://api.github.com/repos/juanfont/headscale/releases/latest | jq -r '.tag_name | ltrimstr("v")')
-   echo "Latest: v${LATEST}"
-   ```
+CURRENT=$(dpkg-query -W -f='${Version}' headscale 2>/dev/null | sed 's/^v//' || true)
+if [ -z "$CURRENT" ]; then
+  echo "Headscale package is not installed." >&2
+  exit 1
+fi
 
-2. Stop Headscale, back up the database and config, and install the new `.deb` (if `dpkg` asks about `/etc/headscale/config.yaml`, press **`N`** to keep your existing config):
+RELEASE_JSON=$(curl -fsSL https://api.github.com/repos/juanfont/headscale/releases/latest)
+LATEST=$(jq -r '.tag_name | ltrimstr("v")' <<<"$RELEASE_JSON")
+RELEASE_URL=$(jq -r '.html_url' <<<"$RELEASE_JSON")
 
-   ```bash
-   sudo systemctl stop headscale
-   sudo cp -a /var/lib/headscale/db.sqlite "/var/lib/headscale/db.sqlite.bak-$(date +%F)"
-   sudo cp -a /etc/headscale/config.yaml "/etc/headscale/config.yaml.bak-$(date +%F)"
+if [ -z "$LATEST" ] || [ "$LATEST" = "null" ]; then
+  echo "Failed to determine latest Headscale release." >&2
+  exit 1
+fi
 
-   curl -fsSLO "https://github.com/juanfont/headscale/releases/download/v${LATEST}/headscale_${LATEST}_linux_amd64.deb"
-   sudo dpkg -i "headscale_${LATEST}_linux_amd64.deb"
-   rm "headscale_${LATEST}_linux_amd64.deb"
-   ```
+if dpkg --compare-versions "$CURRENT" ge "$LATEST"; then
+  echo "Headscale is already up to date (v${CURRENT})."
+  exit 0
+fi
 
-3. Restart and verify:
+echo "Update available: v${CURRENT} -> v${LATEST}"
+echo "Release notes: ${RELEASE_URL}"
 
-   ```bash
-   sudo systemctl daemon-reload
-   sudo systemctl start headscale
-   sudo systemctl status headscale
-   headscale version
-   sudo headscale nodes list
-   ```
+if [ "${1:-}" = "--check" ]; then
+  exit 0
+fi
 
-   *(The official `.deb` systemd unit sets `AmbientCapabilities=CAP_NET_BIND_SERVICE`, so ports 80/443 continue working after upgrade. If the service fails to start, inspect `sudo journalctl -u headscale -n 50 --no-pager`.)*
+read -r -p "Back up and upgrade to v${LATEST}? [y/N] " REPLY
+if [[ ! "$REPLY" =~ ^[Yy]$ ]]; then
+  echo "Upgrade cancelled."
+  exit 0
+fi
+
+ARCH=$(dpkg --print-architecture)
+DEB="headscale_${LATEST}_linux_${ARCH}.deb"
+TMPDIR=$(mktemp -d)
+trap 'rm -rf "$TMPDIR"' EXIT
+
+curl -fsSL -o "${TMPDIR}/${DEB}" \
+  "https://github.com/juanfont/headscale/releases/download/v${LATEST}/${DEB}"
+
+# Stop Headscale so the SQLite backup is clean
+sudo systemctl stop headscale
+STAMP=$(date +%F-%H%M%S)
+sudo cp -a /var/lib/headscale/db.sqlite "/var/lib/headscale/db.sqlite.bak-${STAMP}"
+sudo cp -a /etc/headscale/config.yaml "/etc/headscale/config.yaml.bak-${STAMP}"
+
+# Install update (if dpkg prompts about /etc/headscale/config.yaml, press N to keep yours)
+sudo dpkg -i "${TMPDIR}/${DEB}"
+
+sudo systemctl daemon-reload
+sudo systemctl start headscale
+sudo systemctl status headscale --no-pager
+headscale version
+sudo headscale nodes list
+EOF
+chmod +x ~/update-headscale.sh
+```
+
+Usage:
+
+```bash
+# Check only (prints whether an update is available and exits)
+~/update-headscale.sh --check
+
+# Check, prompt for confirmation, back up, and upgrade if newer
+~/update-headscale.sh
+```
+
+*(The official `.deb` systemd unit sets `AmbientCapabilities=CAP_NET_BIND_SERVICE`, so ports 80/443 continue working after upgrade. Always skim the release notes when jumping minor versions—e.g., `0.29.x` → `0.30.x`—in case `config.yaml` keys changed; if the service fails to start, inspect `sudo journalctl -u headscale -n 50 --no-pager`.)*
 
 ---
 
