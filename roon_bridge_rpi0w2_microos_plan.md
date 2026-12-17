@@ -1,6 +1,6 @@
-# OS-Less Roon Bridge Appliance for Raspberry Pi Zero 2 W (General USB DAC + Onboard Wi-Fi + microSD, Mode B)
+# Micro-Linux Roon Bridge Appliance for Raspberry Pi Zero 2 W (General USB DAC + Onboard Wi-Fi + microSD, Mode B)
 
-> **Companion document:** For **Raspberry Pi 4 / 5** (wired Gigabit Ethernet, 1–8 GB RAM, PCIe xHCI, optional SPI EEPROM diskless HTTP boot), see [`roon_bridge_rpi_osless_plan.md`](roon_bridge_rpi_osless_plan.md). This document targets the **Raspberry Pi Zero 2 W (`RP3A0` / `BCM2710A1`)** specifically as a **wireless-only (`wlan0`, no LAN/Ethernet)**, **microSD-booted (Mode B concatenated `initramfs8`)** Roon Bridge appliance for **any class-compliant USB DAC (UAC1 / UAC2)**—tailored around its **512 MB RAM ceiling**, **single dedicated USB 2.0 OTG port**, **mandatory microSD slot**, and **VideoCore IV boot chain**.
+> **Companion document:** For **Raspberry Pi 4 / 5** (wired Gigabit Ethernet, 1–8 GB RAM, PCIe xHCI, optional SPI EEPROM diskless HTTP boot), see [`roon_bridge_rpi_microos_plan.md`](roon_bridge_rpi_microos_plan.md). This document targets the **Raspberry Pi Zero 2 W (`RP3A0` / `BCM2710A1`)** specifically as a **wireless-only (`wlan0`, no LAN/Ethernet)**, **microSD-booted (Mode B concatenated `initramfs8`)** Micro-Linux Roon Bridge appliance for **any class-compliant USB DAC (UAC1 / UAC2)**—tailored around its **512 MB RAM ceiling**, **single dedicated USB 2.0 OTG port**, **mandatory microSD slot**, and **VideoCore IV boot chain**.
 
 ---
 
@@ -612,7 +612,7 @@ roon-pi-appliance/
 
 ## 5. Pi Zero 2 W Verification Checklist (Mode B + Wireless + microSD + General USB DAC)
 
-Run the same 5-phase methodology as [the RPi4/RPi5 plan](roon_bridge_rpi_osless_plan.md), validated against these **Pi Zero 2 W–specific pass gates**:
+Run the same 5-phase methodology as [the RPi4/RPi5 plan](roon_bridge_rpi_microos_plan.md), validated against these **Pi Zero 2 W–specific pass gates**:
 
 | Test Case | Verification Method | Pass Criteria |
 | :--- | :--- | :--- |

@@ -1,8 +1,10 @@
-# OS-Less Roon Bridge Appliance for Raspberry Pi 4 & 5 (Schiit Yggdrasil Unison 384 + Gigabit LAN)
+# Micro-Linux Roon Bridge Appliance for Raspberry Pi 4 & 5 (Schiit Yggdrasil Unison 384 + Gigabit LAN)
+
+> **Companion document:** For **Raspberry Pi Zero 2 W** (wireless-only `wlan0`, 512 MB RAM, mandatory microSD Mode B, any class-compliant USB DAC), see [`roon_bridge_rpi0w2_microos_plan.md`](roon_bridge_rpi0w2_microos_plan.md).
 
 ## 1. Objective & Architectural Thesis
 
-Run **official Roon Bridge (Linux ARMv8 / `.NET 10`)** directly on a **Raspberry Pi 4 Model B** or **Raspberry Pi 5** as a **single-purpose, RAM-resident firmware appliance** dedicated exclusively to **wired Gigabit Ethernet (`eth0`)** and your **Schiit Yggdrasil (Unison 384)** USB DAC—eliminating the entire general-purpose operating system:
+Run **official Roon Bridge (Linux ARMv8 / `.NET 10`)** directly on a **Raspberry Pi 4 Model B** or **Raspberry Pi 5** as a **single-purpose, RAM-resident Micro-Linux appliance** dedicated exclusively to **wired Gigabit Ethernet (`eth0`)** and your **Schiit Yggdrasil (Unison 384)** USB DAC—replacing the entire general-purpose Linux distribution with a minimal, purpose-built kernel + `initramfs` runtime:
 
 - **Eliminated:** Raspberry Pi OS / Debian userland, `systemd`, `udev`/`systemd-udevd`, `dbus`, `bash`/`/bin/sh`, `coreutils`, SSH, cron, journald/syslog, package managers, Wi-Fi/Bluetooth stacks, GPU/HDMI/framebuffer drivers, HID/input subsystems, loadable kernel modules (`CONFIG_MODULES=n`), and any ext4/writable root filesystem.
 - **Retained (and treated strictly as hardware/ABI firmware):** A hyper-stripped, monolithic **Linux 6.12 LTS (`PREEMPT_RT`)** kernel (`bcm2711` for RPi4 or `bcm2712` with 4 KiB pages for RPi5) acting solely as the hardware driver & ABI layer required by Roon's closed-source multi-process `.NET 10` ELF binaries (`RoonBridge`, `RoonBridgeHelper`, `RAATServer`, `processreaper`), paired with a **100% open-source, redistributable `base-initramfs8`** and a **unified static Rust PID 1 (`/init`)**.
