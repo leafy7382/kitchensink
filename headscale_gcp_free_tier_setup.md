@@ -272,6 +272,8 @@ sudo headscale nodes list
 
 ## Step 7: Free Backups & Maintenance
 
+### Backups
+
 Avoid GCE disk snapshots (they are billed per GB-month). Instead, periodically back up these two files off the VM (e.g., via `scp` or `rsync` to your local machine):
 
 - `/etc/headscale/config.yaml`
@@ -282,6 +284,42 @@ For a clean SQLite backup while Headscale is running:
 ```bash
 sudo sqlite3 /var/lib/headscale/db.sqlite ".backup '/tmp/headscale-db-backup.sqlite'"
 ```
+
+### Upgrading Headscale
+
+Because Headscale is installed from the official GitHub `.deb` rather than an APT repository, update it manually (which also avoids unexpected breaking `config.yaml` changes or one-way database migrations across minor versions):
+
+1. Check installed vs. latest version (and skim [Headscale Releases](https://github.com/juanfont/headscale/releases) if jumping minor versions):
+
+   ```bash
+   headscale version
+   LATEST=$(curl -fsSL https://api.github.com/repos/juanfont/headscale/releases/latest | jq -r '.tag_name | ltrimstr("v")')
+   echo "Latest: v${LATEST}"
+   ```
+
+2. Stop Headscale, back up the database and config, and install the new `.deb` (if `dpkg` asks about `/etc/headscale/config.yaml`, press **`N`** to keep your existing config):
+
+   ```bash
+   sudo systemctl stop headscale
+   sudo cp -a /var/lib/headscale/db.sqlite "/var/lib/headscale/db.sqlite.bak-$(date +%F)"
+   sudo cp -a /etc/headscale/config.yaml "/etc/headscale/config.yaml.bak-$(date +%F)"
+
+   curl -fsSLO "https://github.com/juanfont/headscale/releases/download/v${LATEST}/headscale_${LATEST}_linux_amd64.deb"
+   sudo dpkg -i "headscale_${LATEST}_linux_amd64.deb"
+   rm "headscale_${LATEST}_linux_amd64.deb"
+   ```
+
+3. Restart and verify:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl start headscale
+   sudo systemctl status headscale
+   headscale version
+   sudo headscale nodes list
+   ```
+
+   *(The official `.deb` systemd unit sets `AmbientCapabilities=CAP_NET_BIND_SERVICE`, so ports 80/443 continue working after upgrade. If the service fails to start, inspect `sudo journalctl -u headscale -n 50 --no-pager`.)*
 
 ---
 
